@@ -52,15 +52,20 @@ function extractHeadingIds(md) {
 function protectMath(md) {
   const blocks = [];
   // Split by fenced code blocks to avoid matching $ inside them
-  const parts = md.split(/(```[\s\S]*?```)/);
+  const parts = md.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/);
   const processed = parts.map((part, i) => {
     if (i % 2 === 1) return part; // code block — leave as-is
     let t = part;
+    // 行内代码 span 先摘走：`...` 里的 $ 是字面文本（价格、命令），不当公式配对
+    const codes = [];
+    t = t.replace(/(`+)[^\n]*?\1/g, (m) => { const id = `\x00C_${codes.length}\x00`; codes.push(m); return id; });
     // Auto-detect bare LaTeX (no delimiters) when setting is on
     if (state.settings.autoDetectLatex) {
       // Split by CJK characters; non-CJK segments containing \command become math
       t = t.replace(/[\u4e00-\u9fff]+|[^\u4e00-\u9fff]+/g, (seg) => {
         if (!/\\[a-zA-Z]/.test(seg)) return seg;
+        // Windows 路径（C:\Users\…）与大写命令（\Omega）不像正文里的 LaTeX，跳过不包
+        if (/\\[A-Z]/.test(seg) || /[A-Za-z]:[\\/]/.test(seg)) return seg;
         seg = seg.trim();
         if (!seg) return seg;
         // If the segment already starts/ends with $ or $$, leave it alone
@@ -71,8 +76,13 @@ function protectMath(md) {
     // block math $$...$$ and \[...\]
     t = t.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => { const id = `\x00M_${blocks.length}\x00`; blocks.push({ d:1, e:e.trim() }); return id; });
     t = t.replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => { const id = `\x00M_${blocks.length}\x00`; blocks.push({ d:1, e:e.trim() }); return id; });
-    // inline math $...$ (multiline, but not inside code blocks — already protected above)
-    t = t.replace(/\$([\s\S]+?)\$/g, (_, e) => { const id = `\x00M_${blocks.length}\x00`; blocks.push({ d:0, e:e.trim() }); return id; });
+    // inline math $...$：不跨行；闭 $ 后面不紧跟数字（Pandoc 口径）——$0.038/M、$0.0000
+    // 这类价格只有一个 $ 且右侧是数字，配不成公式；否则一个 $ 会吞到几百行外的下一个 $，
+    // 中间的表格行与标题全被当成公式体
+    t = t.replace(/\$([^\n$]*?)\$(?!\d)/g, (m, e) => {
+      if (!e.trim() || /^\s/.test(e) || /\s$/.test(e)) return m; // 开闭两侧贴空白的不像公式
+      const id = `\x00M_${blocks.length}\x00`; blocks.push({ d:0, e:e.trim() }); return id;
+    });
     // inline math \(...\)
     t = t.replace(/\\\((.+?)\\\)/g, (_, e) => { const id = `\x00M_${blocks.length}\x00`; blocks.push({ d:0, e:e.trim() }); return id; });
     // protect standalone \cdot and \cdotp used in regular text
@@ -81,6 +91,8 @@ function protectMath(md) {
       blocks.push({ d:0, e:'\\cdot' });
       return id;
     });
+    // 还原行内代码
+    t = t.replace(/\x00C_(\d+)\x00/g, (_, n) => codes[Number(n)]);
     return t;
   });
   return { text: processed.join(''), blocks };
